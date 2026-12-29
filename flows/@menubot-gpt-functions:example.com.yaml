@@ -4,16 +4,16 @@ menu:
   nodes:
     - id: start
       type: message
-      text: "Asistente con function calling. Escribe tu consulta."
+      text: "Assistant with function calling. Write your query."
       o_connection: g1
 
     - id: g1
       type: gpt_assistant
       name: "Customer assistant"
       instructions: >
-        Eres un asistente que puede consultar datos de clientes.
-        Usa la función get_customer cuando necesites el registro.
-        Si falta el documento, usa ask_document.
+        You are an assistant that can look up customer data.
+        Use the get_customer function when you need the record.
+        If the document is missing, use ask_document.
       model: "gpt-4o-mini"
       api_key: "{{ flow_var.openai_api_key }}"
       variable: route.assistant_reply
@@ -37,16 +37,16 @@ menu:
     - id: fn_get_customer
       type: function
       name: get_customer
-      description: "Consulta los datos de un cliente a partir de su documento"
+      description: "Look up a customer's data from their identity document"
       public: true
       params:
         document:
           type: string
-          description: "Documento de identidad del cliente"
+          description: "Customer identity document"
           required: true
       returns:
         type: object
-        description: "Registro del cliente"
+        description: "Customer record"
         value: null
       isolate: false
       o_connection: fn_http_customer
@@ -70,31 +70,31 @@ menu:
     - id: fn_raise_customer
       type: function_raise
       code: not_found
-      message: "No se pudo consultar el cliente {{ route.document }}"
+      message: "Could not look up customer {{ route.document }}"
 
     - id: fn_ask_document
       type: function
       name: ask_document
-      description: "Pide el documento al usuario cuando no está en el contexto"
+      description: "Ask the user for the document when it is not in context"
       public: true
       params: {}
       returns:
         type: string
-        description: "Documento capturado"
+        description: "Captured document"
       o_connection: fn_input_document
 
     - id: fn_input_document
       type: input
-      text: "Indica el documento del cliente"
+      text: "Please provide the customer's document"
       variable: route.document
       validation: "{{ (route.document | default('') | string | length) > 0 }}"
       validation_fail:
-        message: "El documento es obligatorio"
+        message: "The document is required"
         attempts: 3
       inactivity_options:
         active: true
         chat_timeout: 30
-        warning_message: "¿Sigues ahí?"
+        warning_message: "Are you still there?"
         time_between_attempts: 10
         attempts: 2
       cases:
@@ -114,7 +114,7 @@ menu:
     - id: fn_raise_document_timeout
       type: function_raise
       code: timeout
-      message: "No se recibió el documento a tiempo"
+      message: "The document was not received in time"
 
     - id: m_done
       type: message
@@ -122,8 +122,8 @@ menu:
 
     - id: m_generic_error
       type: message
-      text: "Error en una función: {{ route.fn_error }}"
+      text: "Function error: {{ route.fn_error }}"
 
     - id: m_too_many_calls
       type: message
-      text: "Se alcanzó el límite de llamadas a funciones en este turno."
+      text: "The function call limit for this turn was reached."
