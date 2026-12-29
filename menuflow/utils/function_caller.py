@@ -148,12 +148,21 @@ class FunctionCaller:
         )
 
     async def invoke(
-        self, ref: str, args: dict | None = None, context: dict | None = None
+        self,
+        ref: str,
+        args: dict | None = None,
+        context: dict | None = None,
+        *,
+        render: bool = True,
     ) -> FunctionErrorPayload | None:
         """Push a frame and jump to the function definition node.
 
         Startup failures (missing function, max depth, bad args) return an error
         payload without pushing a frame. On success, returns ``None``.
+
+        When ``render`` is False, ``args`` are validated as-is (no Jinja). Use
+        that for model-generated arguments so user content cannot inject
+        templates.
         """
         try:
             definition = self._resolve_function(ref)
@@ -164,8 +173,12 @@ class FunctionCaller:
             if len(self.room.route.fn_stack) >= max_depth:
                 raise FunctionFault.max_depth(max_depth)
 
-            rendered_args = self._render_args(definition, args or {})
-            frame_locals = self._validate_args(definition, rendered_args)
+            prepared_args = self._render_args(definition, args or {}) if render else (args or {})
+            if not isinstance(prepared_args, dict):
+                raise FunctionFault.invalid_arg(
+                    message="args must be a dict", data={"args": prepared_args}
+                )
+            frame_locals = self._validate_args(definition, prepared_args)
         except FunctionFault as fault:
             return fault.to_dict()
 

@@ -76,7 +76,7 @@ FUNCTION_FLOW_NODES = [
         "id": "fn_raise_not_found",
         "type": "function_raise",
         "code": "not_found",
-        "message": "Cliente {{ route.document }} no encontrado",
+        "message": "Client {{ route.document }} not found",
         "send_event": False,
     },
     {"id": "m_ok", "type": "message", "text": "ok", "send_event": False},
@@ -436,7 +436,7 @@ async def test_function_raise_routes_to_error(function_flow: Flow, room: Room):
     await _run_until(function_flow, room, {"m_ok", "m_error"})
 
     assert room.route.node_id == "m_error"
-    assert await room.get_variable("route.error_msg") == "Cliente 999 no encontrado"
+    assert await room.get_variable("route.error_msg") == "Client 999 not found"
     assert room.route.fn_stack == []
 
 

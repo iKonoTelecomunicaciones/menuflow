@@ -1,0 +1,129 @@
+menu:
+  flow_variables: {}
+
+  nodes:
+    - id: start
+      type: message
+      text: "Assistant with function calling. Write your query."
+      o_connection: g1
+
+    - id: g1
+      type: gpt_assistant
+      name: "Customer assistant"
+      instructions: >
+        You are an assistant that can look up customer data.
+        Use the get_customer function when you need the record.
+        If the document is missing, use ask_document.
+      model: "gpt-4o-mini"
+      api_key: "{{ flow_var.openai_api_key }}"
+      variable: route.assistant_reply
+      functions:
+        - get_customer
+        - name: ask_document
+          on_error: exit
+          errors: [timeout]
+      max_tool_calls: 5
+      on_tool_calls_exceeded: exit
+      cases:
+        - id: default
+          o_connection: m_done
+        - id: function_error
+          o_connection: m_generic_error
+          variables:
+            route.fn_error: "{{ node.function.error.message }}"
+        - id: tool_calls_exceeded
+          o_connection: m_too_many_calls
+
+    - id: fn_get_customer
+      type: function
+      name: get_customer
+      description: "Look up a customer's data from their identity document"
+      public: true
+      params:
+        document:
+          type: string
+          description: "Customer identity document"
+          required: true
+      returns:
+        type: object
+        description: "Customer record"
+        value: null
+      isolate: false
+      o_connection: fn_http_customer
+
+    - id: fn_http_customer
+      type: http_request
+      method: GET
+      url: "https://httpbin.org/get?document={{ route.document }}"
+      variables:
+        route.customer: .
+      cases:
+        - id: 200
+          o_connection: fn_return_customer
+        - id: default
+          o_connection: fn_raise_customer
+
+    - id: fn_return_customer
+      type: function_return
+      value: "{{ route.customer }}"
+
+    - id: fn_raise_customer
+      type: function_raise
+      code: not_found
+      message: "Could not look up customer {{ route.document }}"
+
+    - id: fn_ask_document
+      type: function
+      name: ask_document
+      description: "Ask the user for the document when it is not in context"
+      public: true
+      params: {}
+      returns:
+        type: string
+        description: "Captured document"
+      o_connection: fn_input_document
+
+    - id: fn_input_document
+      type: input
+      text: "Please provide the customer's document"
+      variable: route.document
+      validation: "{{ (route.document | default('') | string | length) > 0 }}"
+      validation_fail:
+        message: "The document is required"
+        attempts: 3
+      inactivity_options:
+        active: true
+        chat_timeout: 30
+        warning_message: "Are you still there?"
+        time_between_attempts: 10
+        attempts: 2
+      cases:
+        - id: true
+          o_connection: fn_return_document
+        - id: false
+          o_connection: fn_input_document
+        - id: default
+          o_connection: fn_return_document
+        - id: timeout
+          o_connection: fn_raise_document_timeout
+
+    - id: fn_return_document
+      type: function_return
+      value: "{{ route.document }}"
+
+    - id: fn_raise_document_timeout
+      type: function_raise
+      code: timeout
+      message: "The document was not received in time"
+
+    - id: m_done
+      type: message
+      text: "{{ route.assistant_reply }}"
+
+    - id: m_generic_error
+      type: message
+      text: "Function error: {{ route.fn_error }}"
+
+    - id: m_too_many_calls
+      type: message
+      text: "The function call limit for this turn was reached."

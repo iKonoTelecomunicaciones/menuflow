@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Any
+
 from attr import dataclass, ib
 from mautrix.types import SerializableAttrs
 
@@ -25,8 +27,18 @@ class GPTAssistant(Switch):
     * If you want to provide the assistant some initial information,
     you can use the initial_info parameter.
 
-    * If you want to provide the assistant some initial information,
-    you can use the initial_info parameter.
+    * Optional ``functions`` lists ``type: function`` names (or objects with
+      ``on_error`` / ``errors``) the model may call via OpenAI tools.
+      Omit the field to keep the previous behaviour (no tools).
+      ``functions: []`` exposes only ``type: function`` nodes with ``public: true``.
+      A non-empty list exposes only the listed functions.
+      ``on_error: exit`` leaves via the reserved ``function_error`` case.
+
+    * ``on_tool_calls_exceeded``: ``continue`` (default) keeps the assistant
+      in place with ``tool_choice=none`` after ``max_tool_calls`` so the
+      model can still answer with text. ``exit`` also allows that closing
+      turn; it leaves via the ``tool_calls_exceeded`` case only if the
+      model then requests another tool.
 
     content:
 
@@ -40,6 +52,13 @@ class GPTAssistant(Switch):
           api_key: "123456"
           initial_info: "{{ route.context }}, {{ conversation.user_name }}"
           variable: opt
+          functions:
+            - get_customer
+            - name: ask_document
+              on_error: exit
+              errors: [timeout]
+          max_tool_calls: 5
+          on_tool_calls_exceeded: exit
           validation: '{{ opt.isdigit() }}'
           validation_fail:
             message: "Please enter a valid option"
@@ -63,6 +82,12 @@ class GPTAssistant(Switch):
               o_connection: m4
             - id: attempt_exceeded
               o_connection: m5
+            - id: function_error
+              o_connection: m_generic_error
+              variables:
+                route.fn_error: "{{ node.function.error.message }}"
+            - id: tool_calls_exceeded
+              o_connection: m_too_many_calls
     ```
     """
 
@@ -73,6 +98,9 @@ class GPTAssistant(Switch):
     api_key: str = ib(factory=str)
     initial_info: str = ib(default=None)
     variable: str = ib(default=None)
+    functions: list[Any] = ib(default=None)
+    max_tool_calls: int = ib(default=None)
+    on_tool_calls_exceeded: str = ib(default=None)
     validation: str = ib(default=None)
     validation_attempts: int = ib(default=None)
     inactivity_options: InactivityOptions = ib(default=None)
