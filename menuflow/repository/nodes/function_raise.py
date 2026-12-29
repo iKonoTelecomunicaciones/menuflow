@@ -21,7 +21,7 @@ class FunctionRaise(FlowObject):
     - id: fn_raise_not_found
       type: function_raise
       code: not_found
-      message: "Cliente {{ route.document }} no encontrado"
+      message: "Client {{ route.document }} not found"
       data:
         status: "{{ route.http_status }}"
     ```
