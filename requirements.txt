@@ -14,7 +14,7 @@ lark==1.2.2
 Markdown==3.11.3
 mautrix==0.20.5
 nats-py==2.16.0
-openai==2.52.1
+openai==3.76.1
 phonenumbers==9.0.43
 pillow==13.0.0
 pycountry==26.2.16

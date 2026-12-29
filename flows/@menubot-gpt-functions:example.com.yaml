@@ -1,0 +1,129 @@
+menu:
+  flow_variables: {}
+
+  nodes:
+    - id: start
+      type: message
+      text: "Asistente con function calling. Escribe tu consulta."
+      o_connection: g1
+
+    - id: g1
+      type: gpt_assistant
+      name: "Customer assistant"
+      instructions: >
+        Eres un asistente que puede consultar datos de clientes.
+        Usa la función get_customer cuando necesites el registro.
+        Si falta el documento, usa ask_document.
+      model: "gpt-4o-mini"
+      api_key: "{{ flow_var.openai_api_key }}"
+      variable: route.assistant_reply
+      functions:
+        - get_customer
+        - name: ask_document
+          on_error: exit
+          errors: [timeout]
+      max_tool_calls: 5
+      on_tool_calls_exceeded: exit
+      cases:
+        - id: default
+          o_connection: m_done
+        - id: function_error
+          o_connection: m_generic_error
+          variables:
+            route.fn_error: "{{ node.function.error.message }}"
+        - id: tool_calls_exceeded
+          o_connection: m_too_many_calls
+
+    - id: fn_get_customer
+      type: function
+      name: get_customer
+      description: "Consulta los datos de un cliente a partir de su documento"
+      public: true
+      params:
+        document:
+          type: string
+          description: "Documento de identidad del cliente"
+          required: true
+      returns:
+        type: object
+        description: "Registro del cliente"
+        value: null
+      isolate: false
+      o_connection: fn_http_customer
+
+    - id: fn_http_customer
+      type: http_request
+      method: GET
+      url: "https://httpbin.org/get?document={{ route.document }}"
+      variables:
+        route.customer: .
+      cases:
+        - id: 200
+          o_connection: fn_return_customer
+        - id: default
+          o_connection: fn_raise_customer
+
+    - id: fn_return_customer
+      type: function_return
+      value: "{{ route.customer }}"
+
+    - id: fn_raise_customer
+      type: function_raise
+      code: not_found
+      message: "No se pudo consultar el cliente {{ route.document }}"
+
+    - id: fn_ask_document
+      type: function
+      name: ask_document
+      description: "Pide el documento al usuario cuando no está en el contexto"
+      public: true
+      params: {}
+      returns:
+        type: string
+        description: "Documento capturado"
+      o_connection: fn_input_document
+
+    - id: fn_input_document
+      type: input
+      text: "Indica el documento del cliente"
+      variable: route.document
+      validation: "{{ (route.document | default('') | string | length) > 0 }}"
+      validation_fail:
+        message: "El documento es obligatorio"
+        attempts: 3
+      inactivity_options:
+        active: true
+        chat_timeout: 30
+        warning_message: "¿Sigues ahí?"
+        time_between_attempts: 10
+        attempts: 2
+      cases:
+        - id: true
+          o_connection: fn_return_document
+        - id: false
+          o_connection: fn_input_document
+        - id: default
+          o_connection: fn_return_document
+        - id: timeout
+          o_connection: fn_raise_document_timeout
+
+    - id: fn_return_document
+      type: function_return
+      value: "{{ route.document }}"
+
+    - id: fn_raise_document_timeout
+      type: function_raise
+      code: timeout
+      message: "No se recibió el documento a tiempo"
+
+    - id: m_done
+      type: message
+      text: "{{ route.assistant_reply }}"
+
+    - id: m_generic_error
+      type: message
+      text: "Error en una función: {{ route.fn_error }}"
+
+    - id: m_too_many_calls
+      type: message
+      text: "Se alcanzó el límite de llamadas a funciones en este turno."

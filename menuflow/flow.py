@@ -149,6 +149,84 @@ class Flow:
             if warning:
                 warnings.append(warning)
 
+        for node in nodes:
+            if node.get("type") != "gpt_assistant":
+                continue
+            assistant_id = node.get("id", "")
+            case_ids = {
+                str(case.get("id"))
+                for case in (node.get("cases") or [])
+                if isinstance(case, dict) and case.get("id") is not None
+            }
+            has_function_error_case = "function_error" in case_ids
+            has_tool_calls_exceeded_case = "tool_calls_exceeded" in case_ids
+
+            on_exceeded = node.get("on_tool_calls_exceeded") or "continue"
+            if on_exceeded not in ("continue", "exit"):
+                warnings.append(
+                    f"gpt_assistant '{assistant_id}' has unknown "
+                    f"on_tool_calls_exceeded '{on_exceeded}'"
+                )
+            elif on_exceeded == "exit" and not has_tool_calls_exceeded_case:
+                warnings.append(
+                    f"gpt_assistant '{assistant_id}' has on_tool_calls_exceeded=exit "
+                    f"but no tool_calls_exceeded case"
+                )
+
+            raw_fns = node.get("functions")
+            if isinstance(raw_fns, list) and len(raw_fns) == 0:
+                warnings.append(
+                    f"gpt_assistant '{assistant_id}' has functions: [] "
+                    f"(only functions with public: true will be exposed)"
+                )
+
+            for entry in node.get("functions") or []:
+                if isinstance(entry, str):
+                    ref = entry
+                    on_error = "continue"
+                elif isinstance(entry, dict):
+                    ref = entry.get("name")
+                    if not ref:
+                        errors.append(
+                            f"gpt_assistant '{assistant_id}' has a functions entry "
+                            f"without required field 'name'"
+                        )
+                        continue
+                    on_error = entry.get("on_error") or "continue"
+                    if on_error not in ("continue", "exit"):
+                        warnings.append(
+                            f"gpt_assistant '{assistant_id}' function '{ref}' has "
+                            f"unknown on_error '{on_error}'"
+                        )
+                else:
+                    continue
+
+                if not ref:
+                    continue
+
+                fn = None
+                if ref in seen_names:
+                    fn = nodes_by_id.get(seen_names[ref])
+                else:
+                    candidate = nodes_by_id.get(ref)
+                    if candidate and candidate.get("type") == "function":
+                        fn = candidate
+                if not fn:
+                    warnings.append(
+                        f"gpt_assistant '{assistant_id}' references unknown function '{ref}'"
+                    )
+                    continue
+                if not fn.get("description"):
+                    warnings.append(
+                        f"gpt_assistant '{assistant_id}' references function "
+                        f"'{fn.get('name') or ref}' without a description"
+                    )
+                if on_error == "exit" and not has_function_error_case:
+                    warnings.append(
+                        f"gpt_assistant '{assistant_id}' function '{ref}' has "
+                        f"on_error=exit but no function_error case"
+                    )
+
         return errors, warnings
 
     @classmethod
@@ -353,6 +431,7 @@ class Flow:
                 gpt_assistant_node_data=node_data,
                 room=room,
                 default_variables=self.flow_variables,
+                flow=self,
             )
 
             if node_data.get("middlewares"):

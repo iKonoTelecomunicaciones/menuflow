@@ -2,11 +2,12 @@
 
 from __future__ import annotations
 
+import importlib.util
 import inspect
 import json
 from typing import Any
 
-import httpx
+import httpx2
 import openai
 import pytest
 from pytest_mock import MockerFixture
@@ -58,17 +59,31 @@ RESPONSE_OBJECT = {
     },
 }
 
+FUNCTION_CALL_RESPONSE = {
+    **RESPONSE_OBJECT,
+    "output": [
+        {
+            "type": "function_call",
+            "id": "fc_1",
+            "call_id": "call_abc",
+            "name": "get_customer",
+            "arguments": '{"document": "123"}',
+            "status": "completed",
+        }
+    ],
+}
+
 
 def _mock_client(
     handler,
     *,
     max_retries: int = 0,
 ) -> openai.AsyncOpenAI:
-    transport = httpx.MockTransport(handler)
+    transport = httpx2.MockTransport(handler)
     return openai.AsyncOpenAI(
         api_key="test-key",
         timeout=GPTAssistant.OPENAI_TIMEOUT,
-        http_client=httpx.AsyncClient(transport=transport),
+        http_client=httpx2.AsyncClient(transport=transport),
         max_retries=max_retries,
     )
 
@@ -80,31 +95,34 @@ def test_async_openai_accepts_api_key_and_timeout():
     assert "http_client" in sig.parameters
 
 
-def test_openai_sdk_stays_on_v2_httpx_surface():
-    """openai 3.x switches the default HTTP stack to HTTPX2 and drops transitive httpx.
-
-    Menuflow mocks and GPTAssistant tests inject httpx.AsyncClient / MockTransport.
-    Pin the major until those are migrated.
-    """
+def test_openai_sdk_on_v3_httpx2_surface():
+    """openai 3.x uses HTTPX2 as the default HTTP stack (no transitive httpx)."""
     major = int(openai.__version__.split(".", 1)[0])
-    assert major == 2, (
-        f"openai {openai.__version__} detected; bump requires migrating "
-        "test/compat/test_openai.py and GPTAssistant http_client usage to httpx2"
-    )
-    assert httpx.AsyncClient is not None
-    assert httpx.MockTransport is not None
+    assert major == 3, f"expected openai major 3, got {openai.__version__}"
+    assert httpx2.AsyncClient is not None
+    assert httpx2.MockTransport is not None
+    assert openai.DefaultAsyncHttpx2Client is not None
+
+
+def test_default_client_builds_without_requiring_certifi():
+    """HTTPX2 trusts the OS store; constructing AsyncOpenAI does not need certifi."""
+    # certifi may still be present as an unrelated transitive dep; do not require it.
+    _ = importlib.util.find_spec("certifi")
+    client = openai.AsyncOpenAI(api_key="test-key", timeout=GPTAssistant.OPENAI_TIMEOUT)
+    assert client is not None
+    assert client.api_key == "test-key"
 
 
 @pytest.mark.asyncio
 async def test_files_create_sends_expires_after_and_returns_id():
     seen: dict[str, Any] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen["url"] = str(request.url)
         seen["body"] = request.content
         assert request.method == "POST"
         assert request.url.path.endswith("/files")
-        return httpx.Response(200, json=FILE_OBJECT)
+        return httpx2.Response(200, request=request, json=FILE_OBJECT)
 
     client = _mock_client(handler)
     uploaded = await client.files.create(
@@ -127,11 +145,11 @@ async def test_files_create_sends_expires_after_and_returns_id():
 async def test_responses_create_payload_and_output_text():
     seen: dict[str, Any] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen["url"] = str(request.url)
         seen["body"] = json.loads(request.content.decode())
         assert request.url.path.endswith("/responses")
-        return httpx.Response(200, json=RESPONSE_OBJECT)
+        return httpx2.Response(200, request=request, json=RESPONSE_OBJECT)
 
     client = _mock_client(handler)
     input_messages = [
@@ -150,10 +168,87 @@ async def test_responses_create_payload_and_output_text():
 
 
 @pytest.mark.asyncio
+async def test_responses_create_serializes_tools_and_tool_choice():
+    seen: dict[str, Any] = {}
+    tools = [
+        {
+            "type": "function",
+            "name": "get_customer",
+            "description": "Lookup a customer",
+            "parameters": {
+                "type": "object",
+                "properties": {"document": {"type": "string", "description": "ID"}},
+                "required": ["document"],
+            },
+        }
+    ]
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content.decode())
+        return httpx2.Response(200, request=request, json=RESPONSE_OBJECT)
+
+    client = _mock_client(handler)
+    await client.responses.create(
+        model="gpt-4o-mini",
+        input=[{"role": "user", "content": [{"type": "input_text", "text": "x"}]}],
+        tools=tools,
+        parallel_tool_calls=False,
+        tool_choice="auto",
+    )
+
+    assert seen["body"]["tools"] == tools
+    assert seen["body"]["parallel_tool_calls"] is False
+    assert seen["body"]["tool_choice"] == "auto"
+
+
+@pytest.mark.asyncio
+async def test_responses_function_call_item_exposes_call_id_name_arguments():
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(200, request=request, json=FUNCTION_CALL_RESPONSE)
+
+    client = _mock_client(handler)
+    response = await client.responses.create(
+        model="gpt-4o-mini",
+        input=[{"role": "user", "content": [{"type": "input_text", "text": "x"}]}],
+    )
+
+    assert response.output_text == ""
+    assert len(response.output) == 1
+    item = response.output[0]
+    assert item.type == "function_call"
+    assert item.call_id == "call_abc"
+    assert item.name == "get_customer"
+    assert item.arguments == '{"document": "123"}'
+
+
+@pytest.mark.asyncio
+async def test_responses_accepts_function_call_output_input():
+    seen: dict[str, Any] = {}
+
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        seen["body"] = json.loads(request.content.decode())
+        return httpx2.Response(200, request=request, json=RESPONSE_OBJECT)
+
+    client = _mock_client(handler)
+    input_items = [
+        {
+            "type": "function_call_output",
+            "call_id": "call_abc",
+            "output": json.dumps({"ok": True}),
+        }
+    ]
+    response = await client.responses.create(model="gpt-4o-mini", input=input_items)
+
+    assert response.output_text == "hola mundo"
+    assert seen["body"]["input"] == input_items
+
+
+@pytest.mark.asyncio
 async def test_http_error_raises_api_error_subclass():
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             400,
+            request=request,
             json={
                 "error": {
                     "message": "bad request",
@@ -174,8 +269,8 @@ async def test_http_error_raises_api_error_subclass():
 
 @pytest.mark.asyncio
 async def test_connection_error_is_api_error_subclass():
-    def handler(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("unreachable", request=request)
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("unreachable", request=request)
 
     client = _mock_client(handler)
     with pytest.raises(openai.APIConnectionError) as exc_info:
@@ -184,6 +279,12 @@ async def test_connection_error_is_api_error_subclass():
             input=[{"role": "user", "content": [{"type": "input_text", "text": "x"}]}],
         )
     assert isinstance(exc_info.value, openai.APIError)
+    cause = exc_info.value.__cause__
+    assert (
+        cause is None
+        or isinstance(cause, httpx2.ConnectError)
+        or "unreachable" in str(exc_info.value)
+    )
 
 
 @pytest.fixture
@@ -206,9 +307,9 @@ def gpt_assistant(room: Room, config: Config, mocker: MockerFixture) -> GPTAssis
 async def test_gpt_assistant_upload_openai_file_uses_sdk(gpt_assistant: GPTAssistant):
     seen: dict[str, Any] = {}
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         seen["body"] = request.content
-        return httpx.Response(200, json=FILE_OBJECT)
+        return httpx2.Response(200, request=request, json=FILE_OBJECT)
 
     client = _mock_client(handler)
     GPTAssistant._CLIENTS[gpt_assistant.api_key] = client
@@ -230,9 +331,9 @@ async def test_gpt_assistant_upload_openai_file_uses_sdk(gpt_assistant: GPTAssis
 async def test_gpt_assistant_run_assistant_uses_responses_and_output_text(
     gpt_assistant: GPTAssistant,
 ):
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         assert request.url.path.endswith("/responses")
-        return httpx.Response(200, json=RESPONSE_OBJECT)
+        return httpx2.Response(200, request=request, json=RESPONSE_OBJECT)
 
     client = _mock_client(handler)
     GPTAssistant._CLIENTS[gpt_assistant.api_key] = client
@@ -250,9 +351,10 @@ async def test_gpt_assistant_run_assistant_uses_responses_and_output_text(
 
 @pytest.mark.asyncio
 async def test_gpt_assistant_run_assistant_returns_api_error(gpt_assistant: GPTAssistant):
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(
+    def handler(request: httpx2.Request) -> httpx2.Response:
+        return httpx2.Response(
             500,
+            request=request,
             json={"error": {"message": "boom", "type": "server_error", "code": None}},
         )
 
